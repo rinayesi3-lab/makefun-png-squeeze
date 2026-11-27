@@ -115,6 +115,80 @@ function findMatches(D, chainLimit, shortcut = true, nice = 258) {
   return { pstart, plen, pdist, same };
 }
 
+/** The same lists by a binary tree over 4-byte hashes (as LZMA's bt4): deeper search for the cost. */
+function findMatchesBT(D, depthLimit, nice = 258, skip = 0, period = 1) {
+  const N = D.length;
+  const HBITS = 17, HSIZE = 1 << HBITS, WM = WINDOW - 1;
+  const head = new Int32Array(HSIZE).fill(-1);
+  const son = new Int32Array(WINDOW * 2).fill(-1);
+  const pstart = new Int32Array(N + 1);
+  let cap = N * 3 + 1024;
+  let plen = new Uint16Array(cap), pdist = new Uint16Array(cap);
+  let np = 0;
+  const head3 = new Int32Array(1 << 16).fill(-1);
+  let skipUntil = -1, skipD = 0, skipL = 0, skipAt = 0;
+  const skipDepth = 4;
+  // rp[x]: how many bytes from x on repeat the byte `period` before them; two strings equal up to len >= period agree
+  // on as many further bytes as both their runs hold, so a comparison steps a run at a time
+  const rp = new Uint16Array(N + 1);
+  for (let x = N - 1; x >= period; x--) rp[x] = D[x] === D[x - period] ? (rp[x + 1] < 65535 ? rp[x + 1] + 1 : 65535) : 0;
+  for (let i = 0; i < N; i++) {
+    pstart[i] = np;
+    const maxl = Math.min(MAXLEN, N - i);
+    if (np + 300 > cap) { cap = Math.ceil(cap * 1.5) + 1024; const a = new Uint16Array(cap); a.set(plen.subarray(0, np)); plen = a; const b = new Uint16Array(cap); b.set(pdist.subarray(0, np)); pdist = b; }
+    let best = 2;
+    if (maxl >= 3) {
+      const k3 = ((((D[i] << 16) | (D[i + 1] << 8) | D[i + 2]) * 2654435761) >>> 16);
+      const p3 = head3[k3];
+      head3[k3] = i;
+      if (p3 >= 0 && i - p3 <= WINDOW && D[p3] === D[i] && D[p3 + 1] === D[i + 1] && D[p3 + 2] === D[i + 2]) {
+        let l = 3;
+        while (l < maxl && D[p3 + l] === D[i + l]) l++;
+        best = l; plen[np] = l; pdist[np] = i - p3; np++;
+      }
+    }
+    if (i <= skipUntil && i > skipAt) {
+      const l = skipL - (i - skipAt);
+      if (l > best) { best = l; plen[np] = l; pdist[np] = skipD; np++; }
+    }
+    const slot = (i & WM) << 1;
+    if (maxl < 4) { son[slot] = -1; son[slot + 1] = -1; continue; }
+    const h = ((((D[i] << 24) | (D[i + 1] << 16) | (D[i + 2] << 8) | D[i + 3]) * 2654435761) >>> (32 - HBITS));
+    let cur = head[h];
+    head[h] = i;
+    let ptr0 = slot + 1, ptr1 = slot; // ptr1: where the next smaller node goes, ptr0: the next larger
+    let len0 = 0, len1 = 0, depth = i < skipUntil ? skipDepth : depthLimit;
+    const lim = maxl < nice ? maxl : nice;
+    for (;;) {
+      const delta = i - cur;
+      if (cur < 0 || delta >= WINDOW || depth-- === 0) { son[ptr0] = -1; son[ptr1] = -1; break; }
+      const cs = (cur & WM) << 1;
+      let len = len0 < len1 ? len0 : len1;
+      if (D[cur + len] === D[i + len]) {
+        len++;
+        while (len < lim) {
+          if (len >= period) {
+            const ra = rp[cur + len], rb = rp[i + len];
+            if (ra !== 0 && rb !== 0) { len += ra < rb ? ra : rb; if (len >= lim) { len = lim; break; } if (ra !== rb) break; continue; }
+          }
+          if (D[cur + len] !== D[i + len]) break;
+          len++;
+        }
+        if (len > best) {
+          best = len; plen[np] = len; pdist[np] = delta; np++;
+        }
+        if (len >= lim) { son[ptr1] = son[cs]; son[ptr0] = son[cs + 1]; break; }
+      }
+      if (D[cur + len] < D[i + len]) { son[ptr1] = cur; ptr1 = cs + 1; cur = son[ptr1]; len1 = len; }
+      else { son[ptr0] = cur; ptr0 = cs; cur = son[ptr0]; len0 = len; }
+    }
+    // inside a long match: the next positions keep its rest and search the tree only shallowly
+    if (skip && best >= skip && skipUntil <= i) { skipUntil = i + best - skip; skipD = pdist[np - 1]; skipL = best; skipAt = i; }
+  }
+  pstart[N] = np;
+  return { pstart, plen, pdist };
+}
+
 // ---- Huffman ----
 
 /** Length-limited code lengths by package-merge. */
@@ -520,7 +594,7 @@ export function zopfliZlib(D, opts = {}) {
   const N = D.length;
   // relax every length to 8, then each length code's longest; a large stream only to 16 and its longest
   const sparseOf = opts.sparse ?? (N > 1500000 ? 116 : 8);
-  const M = findMatches(D, chain, opts.shortcut ?? false, opts.nice ?? 258);
+  const M = opts.bt ? findMatchesBT(D, opts.bt, opts.nice ?? 258, opts.skip ?? 0, opts.period ?? 1) : findMatches(D, chain, opts.shortcut ?? false, opts.nice ?? 258);
   const work = { cost: new Float32Array(N + 1), blen: new Uint16Array(N + 1), bdist: new Uint16Array(N + 1) };
   const whole = optimiseRange(D, M, 0, N, iters, work, null, sparseOf, opts.runCut ?? false).stream;
   const points = splitStream(whole, maxBlocks);

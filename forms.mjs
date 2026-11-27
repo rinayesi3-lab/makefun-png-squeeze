@@ -39,7 +39,7 @@ export function formsOf(rgba, w, h) {
     });
     for (const order of ['count', 'luma', 'hue']) forms.push(paletteForm(u32, n, colours, order));
   }
-  if (!grey && (many || forms.length === 0 || true)) {
+  if (!grey && many) {
     if (opaque || key !== null) {
       const s = new Uint8Array(n * 3);
       for (let i = 0; i < n; i++) { s[i * 3] = rgba[i * 4]; s[i * 3 + 1] = rgba[i * 4 + 1]; s[i * 3 + 2] = rgba[i * 4 + 2]; }
@@ -153,11 +153,11 @@ export function strategies(form, h, opts = {}) {
   if (opts.brute) {
     const level = opts.bruteLevel ?? 6;
     res.push({ name: 'brute', ...filterAll(form, h, (y, cur, prev, tmp, out, at) => {
-      const ctx = out.subarray(Math.max(0, at - 32768), at);
+      const ctx = out.subarray(Math.max(0, at - (opts.bruteDict ?? 32768)), at);
       let best = 0, bs = Infinity;
       for (let t = 0; t < 5; t++) {
         filterRow(t, cur, prev, bpp, tmp[t]);
-        const z = deflateSync(tmp[t], { level, memLevel: 9, dictionary: ctx.length ? ctx : undefined });
+        const z = deflateSync(tmp[t], { level, memLevel: opts.bruteMem ?? 9, windowBits: opts.bruteWin ?? 15, dictionary: ctx.length ? ctx : undefined });
         if (z.length < bs) { bs = z.length; best = t; }
       }
       return best;

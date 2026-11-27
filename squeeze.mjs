@@ -29,6 +29,14 @@ export function squeeze(input, opts = {}) {
     }
   }
   cands.sort((a, b) => a.size - b.size || 0);
+  // brute force (each row's filter by zlib after the 32 KiB before it) on the best form, unless a palette by count or hue;
+  // the optimal deflate favours it over its zlib size, so it is written when within BRUTE_SLACK of the best
+  const bf = cands[0].form;
+  if (opts.brute !== false && !(bf.ct === 3 && bf.name !== 'pal-luma')) {
+    const [s] = strategies(bf, h, { fixed: [], heuristics: false, brute: true });
+    const z = deflateSync(s.data, SCREEN).length + overhead(bf);
+    if (z <= cands[0].size * (opts.slack ?? 1.08)) cands.unshift({ form: bf, strat: s, size: z });
+  }
   const tries = opts.tries ?? 1;
   let best = null;
   const keep = (png) => { if (!best || png.length < best.length) best = png; };
@@ -36,7 +44,7 @@ export function squeeze(input, opts = {}) {
     const { form: f, strat: s } = cands[k];
     let png = null;
     try {
-      png = writePng(w, h, f.ct, f.plte, f.trns, zopfliZlib(s.data, opts.deflate ?? {}));
+      png = writePng(w, h, f.ct, f.plte, f.trns, zopfliZlib(s.data, { bt: 64, period: f.bpp, ...(opts.deflate ?? {}) }));
       if (!same(readPng(png).rgba, rgba)) png = null;
     } catch { png = null; }
     if (!png) {
