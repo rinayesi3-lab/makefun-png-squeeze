@@ -21,22 +21,24 @@ export function squeeze(input, opts = {}) {
   // screen every form and strategy by zlib
   const cands = [];
   for (const f of forms) {
-    // a palette by count or by hue is tried unfiltered only; the others with every strategy
-    const few = f.ct === 3 && f.name !== 'pal-luma';
-    for (const s of strategies(f, h, few ? { fixed: [0], heuristics: false } : {})) {
+    // a palette by count or by hue, or any palette of a grey image, is tried unfiltered only; the others with the
+    // filters that win on screenshots (none, up, Paeth, and the two per-row heuristics)
+    const few = f.ct === 3 && (f.name !== 'pal-luma' || forms[0].name === 'grey');
+    for (const s of strategies(f, h, few ? { fixed: [0], heuristics: false } : { fixed: [0, 2, 4] })) {
       const z = deflateSync(s.data, SCREEN);
       cands.push({ form: f, strat: s, size: z.length + overhead(f) });
     }
   }
   cands.sort((a, b) => a.size - b.size || 0);
   // brute force (each row's filter by zlib after the 32 KiB before it) on the best form, unless a palette by count or hue;
-  // the optimal deflate favours it over its zlib size, so it is written when within BRUTE_SLACK of the best
+  // the optimal deflate favours it over its zlib size, so it is written when within 0.7% of the best
   const bf = cands[0].form;
   if (opts.brute !== false && !(bf.ct === 3 && bf.name !== 'pal-luma')) {
     const [s] = strategies(bf, h, { fixed: [], heuristics: false, brute: true });
     const z = deflateSync(s.data, SCREEN).length + overhead(bf);
-    if (z <= cands[0].size * (opts.slack ?? 1.08)) cands.unshift({ form: bf, strat: s, size: z });
+    if (z <= cands[0].size * (opts.slack ?? 1.007)) cands.unshift({ form: bf, strat: s, size: z });
   }
+  if (opts.debug) console.error('cands', cands.slice(0, 6).map((c) => c.form.name + '/' + c.strat.name + '=' + c.size).join(' '));
   const tries = opts.tries ?? 1;
   let best = null;
   const keep = (png) => { if (!best || png.length < best.length) best = png; };
@@ -44,7 +46,8 @@ export function squeeze(input, opts = {}) {
     const { form: f, strat: s } = cands[k];
     let png = null;
     try {
-      png = writePng(w, h, f.ct, f.plte, f.trns, zopfliZlib(s.data, { bt: 64, period: f.bpp, ...(opts.deflate ?? {}) }));
+      png = writePng(w, h, f.ct, f.plte, f.trns, zopfliZlib(s.data, { bt: 512, period: f.bpp, // a large image: a shallower tree, one whole-stream pass
+         ...(s.data.length > 2000000 ? { iters: 1, blockIters: 2, bt: 256 } : {}), ...(opts.deflate ?? {}) }));
       if (!same(readPng(png).rgba, rgba)) png = null;
     } catch { png = null; }
     if (!png) {

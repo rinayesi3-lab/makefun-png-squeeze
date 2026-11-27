@@ -37,6 +37,9 @@ export function formsOf(rgba, w, h) {
       const b = new Uint8Array(Uint32Array.of(word).buffer);
       return { word, count, r: b[0], g: b[1], b: b[2], a: b[3] };
     });
+    const first = new Map();
+    for (let i = 0; i < n && first.size < counts.size; i++) if (!first.has(u32[i])) first.set(u32[i], first.size);
+    for (const c of colours) c.first = first.get(c.word);
     for (const order of ['count', 'luma', 'hue']) forms.push(paletteForm(u32, n, colours, order));
   }
   if (!grey && many) {
@@ -82,6 +85,7 @@ function paletteForm(u32, n, colours, order) {
     const ta = x.a === 255 ? 1 : 0, tb = y.a === 255 ? 1 : 0;
     if (ta !== tb) return ta - tb;
     if (ta === 0 && x.a !== y.a) return x.a - y.a;
+    if (order === 'first') return x.first - y.first;
     if (order === 'luma') return lum(x) - lum(y) || x.word - y.word;
     if (order === 'hue') return hueOf(x) - hueOf(y) || lum(x) - lum(y) || x.word - y.word;
     return y.count - x.count || x.word - y.word;
